@@ -61,8 +61,9 @@ compact() {
   )
   tmp=$hq/.STATUS.md.compact.$$
   archtmp=$hq/.STATUS.md.archive.$$
-  newn=$(awk -v keep="$kept" -v seen="$seen" -v out="$tmp" -v arch="$archtmp" '
+  newn=$(awk -v keep="$kept" -v seen="$seen" -v cur="$cur" -v out="$tmp" -v arch="$archtmp" '
     BEGIN { nk = split(keep, K, " ") }
+    NR > cur { exit }
     NR == 1 { print > out; kept = 1; next }
     NR > seen { print > out; next }
     {
