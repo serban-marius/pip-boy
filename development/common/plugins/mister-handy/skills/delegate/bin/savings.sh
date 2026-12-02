@@ -25,12 +25,18 @@ if [ "$all" -eq 1 ]; then
   for d in "${MISTER_HANDY_WORKSPACES:-${HOME:-/nonexistent}/orca/workspaces}"/*/_hq/; do d=${d%/}; add "$d"; done
 fi
 files=()
-for d in ${dirs[@]+"${dirs[@]}"}; do files[${#files[@]}]="$d/STATUS.md"; done
+for d in ${dirs[@]+"${dirs[@]}"}; do
+  files[${#files[@]}]="$d/STATUS.md"
+  # lines watch.sh compacted out of STATUS.md still count towards the totals
+  for f in "$d"/archive/STATUS-*.md; do [ -f "$f" ] && files[${#files[@]}]="$f"; done
+done
 [ "${#files[@]}" -gt 0 ] || files=(/dev/null)
 awk -v base="${MISTER_HANDY_BASELINE_USD:-3.16}" '
 BEGIN { printf "%-12s %-24s %-9s %-26s %-7s %8s %9s\n", "hq", "slug", "result", "model", "attempt", "claude", "baseline" }
 FNR == 1 {
-  d = FILENAME; sub(/\/STATUS\.md$/, "", d)
+  d = FILENAME
+  sub(/\/archive\/STATUS-[^\/]*\.md$/, "", d)
+  sub(/\/STATUS\.md$/, "", d)
   n = split(d, p, "/")
   label = (n > 1 ? p[n] : d)
   if (label == "_hq" && n > 1) label = p[n - 1]

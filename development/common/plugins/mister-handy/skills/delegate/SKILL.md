@@ -52,8 +52,14 @@ One folder per repo, next to its worktrees, outside every git checkout:
   reports/<slug>.md    long findings, when a task asks for a written report
   reviews/<slug>.md    reviewer verdicts
   STATUS.md            append-only, one line per event, all workers
+  archive/STATUS-<date>.md  STATUS lines watch.sh settled and moved out of the way
   SESSIONS.md          slug, worktree path, terminal handle, agent, started, on-done, after
 ```
+
+Past `MISTER_HANDY_STATUS_MAX_LINES` lines (default 500, `0` disables) `watch.sh` compacts
+`STATUS.md` before reading it, moving every line of a settled slug to `_hq/archive/` and keeping
+every line of a live task or a PR awaiting merge, so the history stays in `_hq/archive/` and
+nothing still in play is lost.
 
 With the subagents backend there is no workspaces folder: use `~/.claude/hq/<repo name>/`
 (or `~/.claude/hq/_global/` outside a repo) with the same layout.
