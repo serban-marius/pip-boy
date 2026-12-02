@@ -135,6 +135,59 @@ say "14:20 f ESCALATE 3 attempts failed (nan/deepseek-v4-flash nan/deepseek-v4-f
 expect "ESCALATE wakes HQ"                      "$(watch)" "14:20 f ESCALATE 3 attempts failed (nan/deepseek-v4-flash nan/deepseek-v4-flash nan/glm5.3-flash)"
 expect "an escalated task settles"              "$(watch)" "ALL-SETTLED"
 
+# STATUS compaction: its own HQ, a small threshold, no offset file (so every line counts as seen)
+echo '{"result":{"worktrees":[]}}' >"$ORCA_PS"
+echo OPEN >"$GH_STATE"
+whq() { MISTER_HANDY_STATUS_MAX_LINES=$2 perl -e 'alarm shift; exec @ARGV' "${4:-3}" bash "$here/watch.sh" "$1" "${3:-20}" 2>&1; }
+flat() { awk '{ printf "%s|", $0 }' "$1"; }
+CHQ=$tmp/chq && mkdir -p "$CHQ"
+cat >"$CHQ/STATUS.md" <<'EOT'
+# append-only: HH:MM <slug> <STATE> <text>
+09:00 hq DISPATCHED done1
+09:01 done1 START closing the old task
+09:02 done1 MILESTONE attempt 1/3 nan/m1
+09:03 done1 DONE abc on feat/done1 (local), acceptance passed on attempt 1/3 (nan/m1); logs /x
+09:04 hq CLOSED done1
+09:05 hq DISPATCHED live
+09:06 live START wiring tsnet
+09:07 live MILESTONE attempt 1/3 nan/m1
+09:08 hq NOTE live keep the tsnet config
+09:09 done1 HANDOFF live here is the tsnet config
+09:10 live HANDOFF-FYI other keep the config
+10:00 hq DISPATCHED pr
+10:01 pr MILESTONE attempt 1/2 nan/m1
+10:02 pr DONE https://github.com/o/r/pull/11
+EOT
+expect "compaction is silent"                   "$(whq "$CHQ" 6 20 2)" ""
+expect "compaction keeps the header, the live task and the PR awaiting merge" "$(flat "$CHQ/STATUS.md")" "# append-only: HH:MM <slug> <STATE> <text>|09:05 hq DISPATCHED live|09:06 live START wiring tsnet|09:07 live MILESTONE attempt 1/3 nan/m1|09:08 hq NOTE live keep the tsnet config|09:09 done1 HANDOFF live here is the tsnet config|09:10 live HANDOFF-FYI other keep the config|10:00 hq DISPATCHED pr|10:01 pr MILESTONE attempt 1/2 nan/m1|10:02 pr DONE https://github.com/o/r/pull/11|"
+expect "compaction archives the closed task in order" "$(flat "$CHQ"/archive/STATUS-*.md)" "09:00 hq DISPATCHED done1|09:01 done1 START closing the old task|09:02 done1 MILESTONE attempt 1/3 nan/m1|09:03 done1 DONE abc on feat/done1 (local), acceptance passed on attempt 1/3 (nan/m1); logs /x|09:04 hq CLOSED done1|"
+expect "the offset counts the header and the kept seen lines" "$(cat "$CHQ/.watch-offset")" "10"
+expect "a DONE with a PR URL and no CLOSED stays" "$(grep -c 'pr DONE https://github.com/o/r/pull/11' "$CHQ/STATUS.md")" "1"
+echo "10:10 live DONE https://github.com/o/r/pull/12" >>"$CHQ/STATUS.md"
+expect "a DONE appended after the offset still wakes HQ after a compaction" "$(whq "$CHQ" 6 20 2)" "10:10 live DONE https://github.com/o/r/pull/12"
+DHQ=$tmp/dhq && mkdir -p "$DHQ"
+printf '# append-only\n11:00 hq DISPATCHED a\n11:01 a DONE-STEP x\n' >"$DHQ/STATUS.md"
+cp "$DHQ/STATUS.md" "$tmp/dhq.before"
+expect "under the threshold the watcher is quiet" "$(whq "$DHQ" "" 20 2)" ""
+expect "under the threshold STATUS.md is untouched" "$(cmp -s "$tmp/dhq.before" "$DHQ/STATUS.md" && echo same || echo different) $(ls "$DHQ" | grep -c archive)" "same 0"
+LHQ=$tmp/lhq && mkdir -p "$LHQ"
+{ echo '# append-only'; i=0; while [ "$i" -lt 8 ]; do i=$((i + 1)); echo "12:0$i hq NOTE x line $i"; done; echo '12:09 hq DISPATCHED x'; } >"$LHQ/STATUS.md"
+cp "$LHQ/STATUS.md" "$tmp/lhq.before"
+expect "MISTER_HANDY_STATUS_MAX_LINES=0 disables compaction" "$(whq "$LHQ" 0 20 2) $(cmp -s "$tmp/lhq.before" "$LHQ/STATUS.md" && echo same || echo different) $(ls "$LHQ" | grep -c archive)" " same 0"
+EHQ=$tmp/ehq && mkdir -p "$EHQ"
+cat >"$EHQ/STATUS.md" <<'EOT'
+# append-only
+08:30 hq DISPATCHED a
+08:53 a DONE https://github.com/o/r/pull/1, acceptance passed on attempt 1/3 (nan/m1), review PASS
+09:12 b DONE abc on feat/b (local), acceptance passed on attempt 3/3 (nan/m2), review PASS, advisor 2 calls $0.37; logs /x
+09:40 c ESCALATE 3 attempts failed (nan/m1 FAIL); summary /x
+EOT
+sv_before=$(bash "$here/savings.sh" "$EHQ" | awk '{$1=$1}1')
+whq "$EHQ" 2 20 2 >/dev/null 2>&1
+expect "a compaction leaves one archive and the kept lines" "$(wc -l <"$EHQ/STATUS.md" | tr -d ' ') $(ls "$EHQ"/archive | wc -l | tr -d ' ')" "3 1"
+expect "savings.sh is identical before and after a compaction" "$([ "$sv_before" = "$(bash "$here/savings.sh" "$EHQ" | awk '{$1=$1}1')" ] && echo same || echo different)" "same"
+expect "archived foreman rows still count"     "$(bash "$here/savings.sh" "$EHQ" | awk '{$1=$1}1' | tail -n 1)" '- TOTAL - - - $0.37 $9.48 saving $9.11'
+
 cat >"$tmp/stub/curl" <<'EOF'
 #!/bin/bash
 cat >/dev/null

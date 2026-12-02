@@ -15,7 +15,7 @@ apprf=$hq/.watch-approvals
 [ -f "$status" ] || { echo "no $status"; exit 1; }
 if [ -f "$pidf" ] && kill -0 "$(cat "$pidf")" 2>/dev/null; then echo ALREADY-WATCHING; exit 0; fi
 echo $$ >"$pidf"
-trap 'rm -f "$pidf"' EXIT
+trap 'rm -f "$pidf" "$hq/.STATUS.md.compact.$$" "$hq/.STATUS.md.archive.$$"' EXIT
 
 lines() { wc -l <"$status" | tr -d ' '; }
 n=$(cat "$offf" 2>/dev/null || lines)
@@ -41,6 +41,54 @@ awaiting_merge() {
     $2 != "hq" && $3 == "DONE" && match($0, /https:\/\/github\.com\/[^ ]+\/pull\/[0-9]+/) { pr[$2] = substr($0, RSTART, RLENGTH) }
     END { for (s in pr) print s, pr[s] }
   ' "$status"
+}
+
+# Past MISTER_HANDY_STATUS_MAX_LINES lines (default 500, 0 off) move the settled lines the watcher
+# already saw to <hq>/archive/STATUS-<date>.md; a seen line stays when it names a live slug or one
+# awaiting merge, and unseen lines are kept verbatim, so nothing HQ has not reported is lost.
+compact() {
+  local max cur seen kept tmp archtmp delta newn archive
+  max=${MISTER_HANDY_STATUS_MAX_LINES:-500}
+  case $max in '' | *[!0-9]*) max=500 ;; esac
+  [ "$max" -gt 0 ] || return 0
+  cur=$(lines)
+  [ "$cur" -gt "$max" ] || return 0
+  [ "$n" -ge 1 ] && [ "$n" -le "$cur" ] || return 0
+  seen=$n
+  kept=$(
+    { state | tr ' ' '\n' | sed 's/:blocked$//'; awaiting_merge | awk '{ print $1 }'; } |
+      awk 'NF && !done[$0]++ { printf "%s ", $0 }'
+  )
+  tmp=$hq/.STATUS.md.compact.$$
+  archtmp=$hq/.STATUS.md.archive.$$
+  newn=$(awk -v keep="$kept" -v seen="$seen" -v cur="$cur" -v out="$tmp" -v arch="$archtmp" '
+    BEGIN { nk = split(keep, K, " ") }
+    NR > cur { exit }
+    NR == 1 { print > out; kept = 1; next }
+    NR > seen { print > out; next }
+    {
+      line = " " $0 " "
+      for (i = 1; i <= nk; i++) {
+        if (index(line, " " K[i] " ") || index(line, " " K[i] ":")) { print > out; kept++; next }
+      }
+      print > arch
+    }
+    END { print kept + 0 }
+  ' "$status") || { rm -f "$tmp" "$archtmp"; return 0; }
+  case $newn in '' | *[!0-9]*) rm -f "$tmp" "$archtmp"; return 0 ;; esac
+  if [ -s "$archtmp" ]; then
+    archive=$hq/archive/STATUS-$(date +%Y-%m-%d).md
+    mkdir -p "$hq/archive" && cat "$archtmp" >>"$archive" || { rm -f "$tmp" "$archtmp"; return 0; }
+  fi
+  rm -f "$archtmp"
+  # writers reopen the path on every append, so lines added since the snapshot ride along
+  delta=$(lines)
+  if [ "$delta" -gt "$cur" ]; then
+    tail -n "+$((cur + 1))" "$status" >>"$tmp" || { rm -f "$tmp"; return 0; }
+  fi
+  mv "$tmp" "$status" || { rm -f "$tmp"; return 0; }
+  n=$newn
+  echo "$n" >"$offf"
 }
 
 ended_prs() {
@@ -74,6 +122,8 @@ waiting_approval() {
 }
 
 finish() { echo "$n" >"$offf"; exit 0; }
+
+compact
 
 while :; do
   cur=$(lines)
